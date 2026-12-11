@@ -466,12 +466,59 @@ async function olahFoto(file, perluOCR){
   const img = await bacaGambar(file); const W=img.width, H=img.height;
   const s = Math.min(1, KONF.SISI_FOTO/Math.max(W,H)); const c = kanvas(Math.round(W*s), Math.round(H*s));
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);   // gambar ulang = metadata EXIF ikut terbuang
-  let co = null;
-  if(perluOCR){ const so=Math.min(1, 2000/Math.max(W,H)); co=kanvas(Math.round(W*so), Math.round(H*so)); co.getContext('2d').drawImage(img,0,0,co.width,co.height); praprosesOCR(co); }
+  const co = perluOCR ? siapkanBahanOCR(img, perluOCR) : null;
   let blob = await keBlob(c,.82); if(blob.size > 650*1024) blob = await keBlob(c,.68);
   const st = Math.min(1, KONF.SISI_THUMB/Math.max(c.width,c.height)); const ct = kanvas(Math.round(c.width*st), Math.round(c.height*st));
   ct.getContext('2d').drawImage(c,0,0,ct.width,ct.height); if(img.close) img.close();
   return { blob, thumb:ct.toDataURL('image/jpeg',.7), ocrCanvas:co, ukuran:blob.size };
+}
+/* ---- persiapan foto sebelum dibaca: potong kartu, perbesar, dan tentukan arah putar yang dicoba ---- */
+function siapkanBahanOCR(img, jenis){
+  let box = { x:0, y:0, w:img.width, h:img.height }, kartu = false;
+  // KTP dicari dari warna birunya; KK & struk/stiker PLN dari bagian kertas yang terang
+  const b = jenis==='ktp' ? cariKartu(img, 'biru', 1.2, 2.3) : cariKartu(img, 'terang', jenis==='pln' ? 1.0 : 1.15, jenis==='pln' ? 4.5 : 2.5);
+  if(b){ box = b; kartu = true; }
+  const sisiTarget = jenis==='kk' ? 3000 : 2200;   // tulisan di KK lebih kecil, perlu gambar lebih besar
+  const skala = Math.min(2.5, sisiTarget/Math.max(box.w, box.h));
+  const c = kanvas(Math.round(box.w*skala), Math.round(box.h*skala)); const g = c.getContext('2d');
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+  g.drawImage(img, box.x, box.y, box.w, box.h, 0, 0, c.width, c.height); praprosesOCR(c);
+  const tegak = c.height > c.width*1.1;
+  // KTP & KK berbentuk mendatar: jika hasil potongan tegak berarti foto diambil miring -> putar dulu
+  const sudut = jenis==='pln' ? (tegak ? [0, 90, 270, 180] : [0, 90, 270, 180]) : (tegak ? [90, 270, 0, 180] : [0, 180, 90, 270]);
+  return { c, sudut, kartu };
+}
+function putarKanvas(c, deg){
+  if(!deg) return c; const r = deg % 180 !== 0;
+  const o = kanvas(r ? c.height : c.width, r ? c.width : c.height); const g = o.getContext('2d');
+  g.translate(o.width/2, o.height/2); g.rotate(deg*Math.PI/180); g.drawImage(c, -c.width/2, -c.height/2); return o;
+}
+function rentangTerpanjang(arr, ambang, toleransi){
+  let best=null, st=-1, akhir=-1, gap=0;
+  for(let i=0;i<arr.length;i++){
+    if(arr[i] >= ambang){ if(st<0) st=i; akhir=i; gap=0; if(!best || akhir-st > best[1]-best[0]) best=[st,akhir]; }
+    else if(st>=0 && ++gap > toleransi){ st=-1; gap=0; }
+  }
+  return best;
+}
+// mencari letak dokumen di dalam foto: mode 'biru' (KTP) atau 'terang' (kertas KK / struk PLN)
+function cariKartu(img, mode, rasioMin, rasioMax){
+  const s = Math.min(1, 360/Math.max(img.width, img.height)); const w = Math.max(1, Math.round(img.width*s)), h = Math.max(1, Math.round(img.height*s));
+  const c = kanvas(w,h), g = c.getContext('2d'); g.drawImage(img, 0, 0, w, h); const p = g.getImageData(0,0,w,h).data;
+  const m = new Uint8Array(w*h);
+  for(let i=0,j=0;i<p.length;i+=4,j++){ const r=p[i], gg=p[i+1], b=p[i+2], mx=Math.max(r,gg,b), mn=Math.min(r,gg,b);
+    if(mode==='biru'){ if(b>=100 && b-r>=22 && b>=gg-15 && mx-mn>=20) m[j]=1; }
+    else if(0.299*r+0.587*gg+0.114*b >= 150 && mx-mn <= 45) m[j]=1; }
+  const baris = new Array(h).fill(0); for(let y=0;y<h;y++){ let n=0; for(let x=0;x<w;x++) n+=m[y*w+x]; baris[y]=n; }
+  const rb = rentangTerpanjang(baris, Math.max(4, w*0.12), Math.max(2, Math.round(h*0.03))); if(!rb) return null;
+  const tinggi = rb[1]-rb[0]+1; const kolom = new Array(w).fill(0);
+  for(let x=0;x<w;x++){ let n=0; for(let y=rb[0];y<=rb[1];y++) n+=m[y*w+x]; kolom[x]=n; }
+  const rk = rentangTerpanjang(kolom, Math.max(3, tinggi*0.25), Math.max(2, Math.round(w*0.03))); if(!rk) return null;
+  const bw = rk[1]-rk[0]+1, bh = tinggi, rasio = Math.max(bw,bh)/Math.min(bw,bh), luas = bw*bh/(w*h);
+  if(luas < 0.05 || luas > 0.95 || rasio < rasioMin || rasio > rasioMax) return null;
+  const mx = Math.round(bw*0.04), my = Math.round(bh*0.04);
+  const x0 = Math.max(0, rk[0]-mx), y0 = Math.max(0, rb[0]-my), x1 = Math.min(w, rk[1]+1+mx), y1 = Math.min(h, rb[1]+1+my);
+  return { x: Math.round(x0/s), y: Math.round(y0/s), w: Math.round((x1-x0)/s), h: Math.round((y1-y0)/s) };
 }
 function praprosesOCR(c){
   const g=c.getContext('2d'); const d=g.getImageData(0,0,c.width,c.height); const p=d.data; let min=255,max=0; const gray=new Uint8ClampedArray(p.length/4);
@@ -541,7 +588,7 @@ function siapkanOCR(){
     corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@5',
     langPath:new URL('tessdata', document.baseURI).href, cachePath:OCR_CACHE, cacheMethod:'readOnly', gzip:false,
     logger: m => { if(ocrProgresFn) ocrProgresFn(m); }
-  })).then(async w => { await w.setParameters({ tessedit_pageseg_mode:'4' }); return w; })  // mode 4: baca per baris
+  })).then(async w => { await w.setParameters({ tessedit_pageseg_mode:'6' }); return w; })  // mode 6: satu blok teks, label & isian tetap sebaris
      .catch(e => { ocrSiap = null; throw e; });
   return ocrSiap;
 }
@@ -559,8 +606,8 @@ function parseKTP(teks){
   for(const l of L){ if(/N\s*[I1l]\s*K/i.test(l)){ const n=cariDeretAngka(l.replace(/^.*?N\s*[I1l]\s*K\s*[:;.]?/i,''),[16]); if(n.length){ h.nik=n[0]; break; } } }
   if(!h.nik){ for(const l of L){ const n=cariDeretAngka(l,[16]); if(n.length){ h.nik=n[0]; break; } } }
   const nama = nilaiSetelah(L, /^.*?\bNa\s*ma\b/i); if(nama) h.nama = bersihNama(nama);
-  const lahir = L.find(l=>/Lahir/i.test(l));
-  if(lahir){ const v=lahir.replace(/^.*?Lahir/i,'').replace(/^[\s:;.=\-]+/,''); const tg=cariTanggal(v); if(tg){ h.tglLahir=tg.tgl; h.tahun=tg.tahun; } const tp=v.split(',')[0]; if(tp && /[A-Za-z]{3,}/.test(tp)) h.tempatLahir=bersihNama(tp); }
+  const lahir = L.find(l=>/Lahir|Tgl\s*Lah|Lah[i1l]?r?\b/i.test(l)) || L.find(l=>cariTanggal(l) && l.includes(','));
+  if(lahir){ const v=lahir.replace(/^.*(Lahir|Lah[i1l]?r?\W|Tgl)/i,'').replace(/^[\s:;.=\-"'“”|]+/,''); const tg=cariTanggal(v); if(tg){ h.tglLahir=tg.tgl; h.tahun=tg.tahun; } const tp=v.split(',')[0]; if(tp && /[A-Za-z]{3,}/.test(tp)) h.tempatLahir=bersihNama(tp); }
   const jk = L.find(l=>/Kelamin/i.test(l)) || ''; if(/LAKI/i.test(jk)) h.jk='L'; else if(/PEREM|PRMP|WANITA/i.test(jk)) h.jk='P';
   const alamat = nilaiSetelah(L, /^.*?\bAlamat\b/i); if(alamat) h.alamat = alamat.replace(/[^A-Za-z0-9 .,\/\-]/g,'').trim().toUpperCase();
   const rt = nilaiSetelah(L, /^.*?\bRT\s*\/?\s*RW\b/i); if(rt){ const m=normAngka(rt).match(/(\d{1,3})\s*\/?\s*(\d{1,3})/); if(m) h.rtrw=`${m[1].padStart(3,'0')}/${m[2].padStart(3,'0')}`; }
@@ -677,7 +724,7 @@ async function terimaFoto(id, file, f, dariKamera){
   try{
     const s = slotDef(id);
     let koor = null; if(s.koor) koor = await bacaGPSdariFoto(file);   // baca lokasi SEBELUM metadata dibuang
-    const h = await olahFoto(file, !!s.ocr);
+    const h = await olahFoto(file, s.ocr || false);
     f.fotoBaru[id] = { blob:h.blob, thumb:h.thumb, ukuran:h.ukuran, ocrCanvas:h.ocrCanvas, waktu:new Date().toISOString() };
     f.fotoHapus.delete(id); f.berubah = true;
     if(s.koor){ if(koor) f.koor[id] = koor; else if(dariKamera){ try{ f.koor[id] = await lokasiHP(); }catch(e){ /* biarkan kosong, bisa diisi manual */ } } }
@@ -745,6 +792,7 @@ function renderForm(){
 
   <div class="card"><h2><span class="no">2</span>KTP Pengurus</h2>
     <p class="ket">Ambil foto KTP → data terisi otomatis → cek ulang.</p>
+    <div class="info" style="font-size:13px;margin-bottom:6px">📸 <b>Tips agar terbaca:</b> foto KTP dari dekat sampai hampir memenuhi layar, di tempat terang, tidak silau, dan tidak buram. Posisi HP boleh tegak atau mendatar.</div>
     ${htmlSlot('ktp', form)}
     <label class="f">NIK (16 digit)</label><input class="${kl('nik')}" data-p="ktp.nik" inputmode="numeric" maxlength="16" value="${esc(k.nik||'')}"><div class="pesan" id="pNik"></div>
     <label class="f">Nama Lengkap</label><input class="${kl('nama')}" data-p="ktp.nama" value="${esc(k.nama||'')}">
@@ -767,6 +815,7 @@ function renderForm(){
 
   <div class="card"><h2><span class="no">3</span>Kartu Keluarga &amp; Komponen</h2>
     <p class="ket">Ambil foto KK → No. KK &amp; anggota keluarga terbaca otomatis → komponen disarankan dari usia. Semua bisa diubah.</p>
+    <div class="info" style="font-size:13px;margin-bottom:6px">📸 <b>Tips:</b> letakkan KK di permukaan gelap/polos, foto dari atas sampai KK memenuhi layar, terang dan tidak buram. HP boleh tegak atau mendatar.</div>
     ${htmlSlot('kk', form)}
     <label class="f">Nomor KK (16 digit)</label><input class="${kl('noKK')}" data-p="kk.noKK" inputmode="numeric" maxlength="16" value="${esc(d.kk.noKK||'')}"><div class="pesan" id="pKK"></div>
     <div id="wAnggota"></div>
@@ -779,6 +828,7 @@ function renderForm(){
 
   <div class="card"><h2><span class="no">4</span>ID PLN</h2>
     <p class="ket">Foto meteran / struk / kartu PLN. ID pelanggan = 12 digit, No. meter = 11 digit.</p>
+    <div class="info" style="font-size:13px;margin-bottom:6px">📸 <b>Tips:</b> foto dari dekat bagian yang ada nomor ID pelanggan / nomor meter, tidak silau (hindari pantulan lampu di kaca meteran).</div>
     ${htmlSlot('pln', form)}
     <div id="wKandidat"></div>
     <label class="f">ID Pelanggan / No. Meter PLN</label><input class="${kl('plnId')}" data-p="pln.id" inputmode="numeric" maxlength="12" value="${esc(d.pln.id||'')}"><div class="pesan" id="pPln"></div>
@@ -882,13 +932,30 @@ function renderRekapKK(){
 }
 async function bacaUlang(id, f){
   let cv = f.fotoBaru[id]?.ocrCanvas;
-  if(!cv){ const blob=await ambilFotoBlob(id,f); if(!blob) return toast('Foto tidak ditemukan.'); cv=(await olahFoto(blob,true)).ocrCanvas; }
+  if(!cv){ const blob=await ambilFotoBlob(id,f); if(!blob) return toast('Foto tidak ditemukan.'); cv=(await olahFoto(blob, slotDef(id).ocr)).ocrCanvas; }
   await bacaOCR(id, cv);
 }
-async function bacaOCR(id, canvas){
+// skor hasil baca: dipakai untuk memilih arah putar terbaik
+function nilaiHasilOCR(id, teks, yakin){
+  if(id==='ktp'){ const h=parseKTP(teks); return { ok:!!h.nik, skor:(h.nik?100:0) + Object.keys(h).length*5 + yakin/10 }; }
+  if(id==='kk'){ const h=parseKK(teks); return { ok:!!h.noKK && h.anggota.length>0, skor:(h.noKK?50:0) + h.anggota.length*20 + yakin/10 }; }
+  const c=parsePLN(teks); return { ok:c.length>0, skor:(c.length?100:0) + yakin/10 };
+}
+async function bacaOCR(id, bahan){
   const pg=$('#prog-'+id), ps=$('#ps-'+id); pg.classList.remove('hidden'); ps.className='pesan'; ps.textContent='Menyiapkan pembaca teks (pertama kali agak lama)…';
   try{
-    const r = await jalankanOCR(canvas, m => { if(m.status==='recognizing text'){ $('i',pg).style.width=Math.round(m.progress*100)+'%'; ps.textContent='Membaca teks… '+Math.round(m.progress*100)+'%'; } });
+    if(bahan && bahan.getContext) bahan = { c:bahan, sudut:[0] };
+    let terbaik = null;
+    for(let k=0; k<bahan.sudut.length; k++){
+      const nmDok = {ktp:'KTP', kk:'KK', pln:'Dokumen PLN'}[id] || 'Dokumen';
+      const ket = k===0 ? (bahan.kartu ? `${nmDok} ditemukan di foto. Membaca` : 'Membaca') : `Tulisan belum terbaca, mencoba memutar foto (${k+1}/${bahan.sudut.length})`;
+      $('i',pg).style.width='0%';
+      const hasil = await jalankanOCR(putarKanvas(bahan.c, bahan.sudut[k]), m => { if(m.status==='recognizing text'){ $('i',pg).style.width=Math.round(m.progress*100)+'%'; ps.textContent=`${ket}… ${Math.round(m.progress*100)}%`; } });
+      const nilai = nilaiHasilOCR(id, hasil.teks, hasil.yakin);
+      if(!terbaik || nilai.skor > terbaik.skor) terbaik = { ...hasil, skor:nilai.skor };
+      if(nilai.ok) break;
+    }
+    const r = terbaik;
     pg.classList.add('hidden'); const yakin=Math.round(r.yakin), rendah=yakin<60; let n=0, tambahan='';
     if(id==='ktp'){
       const h=parseKTP(r.teks);

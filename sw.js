@@ -1,6 +1,6 @@
 /* S-DaRa — service worker: membuat aplikasi bisa dibuka & dipakai tanpa sinyal.
    Hanya menyimpan file aplikasi & pustaka. Data KPM TIDAK pernah lewat sini (tersimpan terenkripsi di IndexedDB). */
-const VERSI = 'sdara-v1.1.0';
+const VERSI = 'sdara-v1.3.0';
 const INTI = ['./', './index.html', './manifest.webmanifest', './tessdata/ind.js', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png'];
 const PUSTAKA = [
   'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js',
